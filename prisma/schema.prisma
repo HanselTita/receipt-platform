@@ -184,6 +184,8 @@ enum PaymentMethod {
 
 model Receipt {
   id               String @id @default(uuid())
+  clientRequestId String?
+  clientRequestHash String?
   receiptNumber    String
   verificationCode String @unique
 
@@ -237,6 +239,7 @@ model Receipt {
   customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
   @@unique([branchId, receiptNumber])
+  @@unique([businessId, clientRequestId])
   @@index([businessId])
   @@index([branchId])
   @@index([createdByUserId])
@@ -245,6 +248,7 @@ model Receipt {
   @@index([originalReceiptId])
   @@index([issuedAt])
   @@index([customerId])
+  
 }
 
 model ReceiptItem {

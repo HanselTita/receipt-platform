@@ -9,6 +9,7 @@ import {
   IsString,
   MaxLength,
   ValidateNested,
+  IsUUID,
 } from 'class-validator';
 
 import { PaymentMethod } from '../../../generated/prisma/enums';
@@ -20,6 +21,10 @@ export class CreateReceiptDto {
 
   @IsString()
   branchId!: string;
+
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
 
   @IsOptional()
   @IsString()

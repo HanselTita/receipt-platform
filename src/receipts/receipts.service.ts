@@ -1,12 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
-import { randomBytes } from 'node:crypto';
-
+import { createHash, randomBytes } from 'node:crypto';
+import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateReceiptDto } from './dto/create-receipt.dto';
 import { ReceiptItemDto } from './dto/receipt-item.dto';
@@ -28,7 +29,6 @@ type CalculatedItem = {
   lineTotal: Decimal;
 };
 
-@Injectable()
 @Injectable()
 export class ReceiptsService {
   constructor(
@@ -73,213 +73,380 @@ export class ReceiptsService {
       new Decimal(0),
     );
 
-    return this.prisma.$transaction(
-      async (transaction) => {
-        /*
-         * 1. Verify that the business exists and retrieve its currency.
-         */
-        const business = await transaction.business.findUnique({
-          where: {
-            id: dto.businessId,
-          },
-          select: {
-            id: true,
-            businessName: true,
-            defaultCurrency: true,
-          },
-        });
-
-        if (!business) {
-          throw new NotFoundException('Business was not found.');
-        }
-
-        /*
-         * 2. Verify that the selected branch belongs to that business.
-         */
-        const branch = await transaction.branch.findFirst({
-          where: {
-            id: dto.branchId,
-            businessId: business.id,
-            isActive: true,
-          },
-          select: {
-            id: true,
-            branchName: true,
-            receiptPrefix: true,
-            nextReceiptNumber: true,
-            businessId: true,
-          },
-        });
-
-        if (!branch) {
-          throw new NotFoundException('The selected branch was not found or is inactive.');
-        }
-
-        /*
-         * 3. Verify that the authenticated user has:
-         *
-         * - an ACTIVE membership in the business, and
-         * - an ACTIVE assignment to the selected branch.
-         */
-        const membership = await transaction.businessMembership.findFirst({
-          where: {
-            userId,
-            businessId: business.id,
-            status: 'ACTIVE',
-          },
-          select: {
-            id: true,
-            role: true,
-            status: true,
-
-            branchAssignments: {
-              where: {
-                branchId: branch.id,
-                isActive: true,
-              },
-
-              select: {
-                id: true,
-              },
+    try {
+      return await this.prisma.$transaction(
+        async (transaction) => {
+          /*
+           * 1. Verify that the business exists and retrieve its currency.
+           */
+          const business = await transaction.business.findUnique({
+            where: {
+              id: dto.businessId,
             },
-          },
-        });
-
-        if (!membership) {
-          throw new ForbiddenException('You do not have an active membership in this business.');
-        }
-
-        const isOwner = membership.role === 'OWNER';
-
-        const hasBranchAccess = membership.branchAssignments.length > 0;
-
-        if (!isOwner && !hasBranchAccess) {
-          throw new ForbiddenException(
-            'You do not have permission to create receipts for this branch.',
-          );
-        }
-
-        if (calculatedItems.some((item) => item.productId)) {
-          await this.inventoryService.assertInventorySubscription(business.id);
-        }
-
-        /*
-         * This runs only after we have verified that the authenticated
-         * user actually belongs to the requested business.
-         */
-        await this.subscriptionsService.assertCanIssueReceipt(business.id);
-        /*
-         * 4. Resolve the optional customer.
-         *
-         * If no customer details were provided, this returns null.
-         *
-         * If customer information was provided:
-         * - reuse an existing customer when possible, or
-         * - create a new customer automatically.
-         *
-         * The customer operation uses this same Prisma transaction.
-         */
-        const customer = await this.customersService.findOrCreateCustomer(
-          {
-            businessId: business.id,
-            createdByUserId: userId,
-            isOwner: membership.role === 'OWNER',
-            fullName: dto.customerName,
-            phone: dto.customerPhone,
-            email: dto.customerEmail,
-          },
-          transaction,
-        );
-        const updatedBranch = await transaction.branch.update({
-          where: {
-            id: branch.id,
-          },
-          data: {
-            nextReceiptNumber: {
-              increment: 1,
+            select: {
+              id: true,
+              businessName: true,
+              defaultCurrency: true,
             },
-          },
-          select: {
-            id: true,
-            branchName: true,
-            receiptPrefix: true,
-            nextReceiptNumber: true,
-          },
-        });
+          });
 
-        const issuedSequence = updatedBranch.nextReceiptNumber - 1;
-
-        const receiptNumber = this.formatReceiptNumber(updatedBranch.receiptPrefix, issuedSequence);
-
-        /*
-         * 5. Generate a unique public verification code.
-         */
-        const verificationCode = this.generateVerificationCode();
-
-        /*
-         * 6. Create the receipt and all ReceiptItem rows together.
-         */
-        const receipt = await transaction.receipt.create({
-          data: {
-            receiptNumber,
-            verificationCode,
-
-            customerId: customer?.id ?? null,
-
-            customerName: dto.customerName?.trim() || null,
-
-            customerPhone: dto.customerPhone?.trim() || null,
-
-            customerEmail: dto.customerEmail?.trim().toLowerCase() || null,
-
-            currency: business.defaultCurrency,
-
-            subtotal: subtotal.toFixed(4),
-            discountTotal: discountTotal.toFixed(4),
-            taxTotal: taxTotal.toFixed(4),
-            grandTotal: grandTotal.toFixed(4),
-
-            paymentMethod: dto.paymentMethod,
-            notes: dto.notes?.trim() || null,
-
-            businessId: business.id,
-            branchId: branch.id,
-            createdByUserId: userId,
-
-            items: {
-              create: calculatedItems.map((item) => ({
-                productId: item.productId ?? null,
-                description: item.description,
-                quantity: item.quantity.toFixed(4),
-                unitPrice: item.unitPrice.toFixed(4),
-                discountAmount: item.discountAmount.toFixed(4),
-                taxRate: item.taxRate.toFixed(4),
-                taxAmount: item.taxAmount.toFixed(4),
-                lineSubtotal: item.lineSubtotal.toFixed(4),
-                lineTotal: item.lineTotal.toFixed(4),
-              })),
-            },
-          },
+          if (!business) {
+            throw new NotFoundException('Business was not found.');
+          }
 
           /*
-           * Return everything needed to display the completed receipt.
+           * 2. Verify that the selected branch belongs to that business.
            */
+          const branch = await transaction.branch.findFirst({
+            where: {
+              id: dto.branchId,
+              businessId: business.id,
+              isActive: true,
+            },
+            select: {
+              id: true,
+              branchName: true,
+              receiptPrefix: true,
+              nextReceiptNumber: true,
+              businessId: true,
+            },
+          });
+
+          if (!branch) {
+            throw new NotFoundException('The selected branch was not found or is inactive.');
+          }
+
+          /*
+           * 3. Verify that the authenticated user has:
+           *
+           * - an ACTIVE membership in the business, and
+           * - an ACTIVE assignment to the selected branch.
+           */
+          const membership = await transaction.businessMembership.findFirst({
+            where: {
+              userId,
+              businessId: business.id,
+              status: 'ACTIVE',
+            },
+            select: {
+              id: true,
+              role: true,
+              status: true,
+
+              branchAssignments: {
+                where: {
+                  branchId: branch.id,
+                  isActive: true,
+                },
+
+                select: {
+                  id: true,
+                },
+              },
+            },
+          });
+
+          if (!membership) {
+            throw new ForbiddenException('You do not have an active membership in this business.');
+          }
+
+          const isOwner = membership.role === 'OWNER';
+
+          const hasBranchAccess = membership.branchAssignments.length > 0;
+
+          if (!isOwner && !hasBranchAccess) {
+            throw new ForbiddenException(
+              'You do not have permission to create receipts for this branch.',
+            );
+          }
+
+          if (dto.clientRequestId) {
+            const clientRequestHash = this.generateClientRequestHash(dto);
+
+            const existingReceipt = await transaction.receipt.findUnique({
+              where: {
+                businessId_clientRequestId: {
+                  businessId: business.id,
+                  clientRequestId: dto.clientRequestId,
+                },
+              },
+              include: {
+                customer: {
+                  select: {
+                    id: true,
+                    fullName: true,
+                    phone: true,
+                    email: true,
+                  },
+                },
+                items: {
+                  orderBy: {
+                    createdAt: 'asc',
+                  },
+                },
+                business: {
+                  select: {
+                    id: true,
+                    businessName: true,
+                    businessType: true,
+                    defaultCurrency: true,
+                    logo: true,
+                    receiptFooter: true,
+                    email: true,
+                    phone: true,
+                    taxEnabled: true,
+                    taxRate: true,
+                  },
+                },
+                branch: {
+                  select: {
+                    id: true,
+                    branchName: true,
+                    address: true,
+                    city: true,
+                    stateOrProvince: true,
+                    country: true,
+                    phone: true,
+                    receiptPrefix: true,
+                    isMainBranch: true,
+                  },
+                },
+                createdByUser: {
+                  select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                  },
+                },
+              },
+            });
+
+            if (existingReceipt) {
+              if (
+                existingReceipt.createdByUserId !== userId ||
+                existingReceipt.clientRequestHash !== clientRequestHash
+              ) {
+                throw new ConflictException(
+                  'This request ID has already been used with a different receipt request.',
+                );
+              }
+
+              return {
+                message: 'Receipt already created.',
+                receipt: existingReceipt,
+              };
+            }
+          }
+
+          if (calculatedItems.some((item) => item.productId)) {
+            await this.inventoryService.assertInventorySubscription(business.id);
+          }
+
+          /*
+           * This runs only after we have verified that the authenticated
+           * user actually belongs to the requested business.
+           */
+          await this.subscriptionsService.assertCanIssueReceipt(business.id);
+          /*
+           * 4. Resolve the optional customer.
+           *
+           * If no customer details were provided, this returns null.
+           *
+           * If customer information was provided:
+           * - reuse an existing customer when possible, or
+           * - create a new customer automatically.
+           *
+           * The customer operation uses this same Prisma transaction.
+           */
+          const customer = await this.customersService.findOrCreateCustomer(
+            {
+              businessId: business.id,
+              createdByUserId: userId,
+              isOwner: membership.role === 'OWNER',
+              fullName: dto.customerName,
+              phone: dto.customerPhone,
+              email: dto.customerEmail,
+            },
+            transaction,
+          );
+          const updatedBranch = await transaction.branch.update({
+            where: {
+              id: branch.id,
+            },
+            data: {
+              nextReceiptNumber: {
+                increment: 1,
+              },
+            },
+            select: {
+              id: true,
+              branchName: true,
+              receiptPrefix: true,
+              nextReceiptNumber: true,
+            },
+          });
+
+          const issuedSequence = updatedBranch.nextReceiptNumber - 1;
+
+          const receiptNumber = this.formatReceiptNumber(
+            updatedBranch.receiptPrefix,
+            issuedSequence,
+          );
+
+          /*
+           * 5. Generate a unique public verification code.
+           */
+          const verificationCode = this.generateVerificationCode();
+
+          /*
+           * 6. Create the receipt and all ReceiptItem rows together.
+           */
+          const receipt = await transaction.receipt.create({
+            data: {
+              receiptNumber,
+              verificationCode,
+
+              clientRequestId: dto.clientRequestId ?? null,
+              clientRequestHash: dto.clientRequestId ? this.generateClientRequestHash(dto) : null,
+
+              customerId: customer?.id ?? null,
+
+              customerName: dto.customerName?.trim() || null,
+
+              customerPhone: dto.customerPhone?.trim() || null,
+
+              customerEmail: dto.customerEmail?.trim().toLowerCase() || null,
+
+              currency: business.defaultCurrency,
+
+              subtotal: subtotal.toFixed(4),
+              discountTotal: discountTotal.toFixed(4),
+              taxTotal: taxTotal.toFixed(4),
+              grandTotal: grandTotal.toFixed(4),
+
+              paymentMethod: dto.paymentMethod,
+              notes: dto.notes?.trim() || null,
+
+              businessId: business.id,
+              branchId: branch.id,
+              createdByUserId: userId,
+
+              items: {
+                create: calculatedItems.map((item) => ({
+                  productId: item.productId ?? null,
+                  description: item.description,
+                  quantity: item.quantity.toFixed(4),
+                  unitPrice: item.unitPrice.toFixed(4),
+                  discountAmount: item.discountAmount.toFixed(4),
+                  taxRate: item.taxRate.toFixed(4),
+                  taxAmount: item.taxAmount.toFixed(4),
+                  lineSubtotal: item.lineSubtotal.toFixed(4),
+                  lineTotal: item.lineTotal.toFixed(4),
+                })),
+              },
+            },
+
+            /*
+             * Return everything needed to display the completed receipt.
+             */
+            include: {
+              customer: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  phone: true,
+                  email: true,
+                },
+              },
+
+              items: {
+                orderBy: {
+                  createdAt: 'asc',
+                },
+              },
+
+              business: {
+                select: {
+                  id: true,
+                  businessName: true,
+                  businessType: true,
+                  defaultCurrency: true,
+                  logo: true,
+                  receiptFooter: true,
+                  email: true,
+                  phone: true,
+                  taxEnabled: true,
+                  taxRate: true,
+                },
+              },
+
+              branch: {
+                select: {
+                  id: true,
+                  branchName: true,
+                  address: true,
+                  city: true,
+                  stateOrProvince: true,
+                  country: true,
+                  phone: true,
+                  receiptPrefix: true,
+                  isMainBranch: true,
+                },
+              },
+
+              createdByUser: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                },
+              },
+            },
+          });
+
+          for (const item of receipt.items) {
+            if (!item.productId) {
+              continue;
+            }
+
+            await this.inventoryService.deductStockForReceiptItem(transaction, {
+              businessId: business.id,
+              branchId: branch.id,
+              productId: item.productId,
+              receiptItemId: item.id,
+              userId,
+              quantity: new Decimal(item.quantity.toString()),
+            });
+          }
+
+          return {
+            message: 'Receipt created successfully.',
+            receipt,
+          };
+        },
+        {
+          maxWait: 10_000,
+          timeout: 20_000,
+        },
+      );
+    } catch (error) {
+      if (
+        dto.clientRequestId &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const existingReceipt = await this.prisma.receipt.findUnique({
+          where: {
+            businessId_clientRequestId: {
+              businessId: dto.businessId,
+              clientRequestId: dto.clientRequestId,
+            },
+          },
           include: {
             customer: {
-              select: {
-                id: true,
-                fullName: true,
-                phone: true,
-                email: true,
-              },
+              select: { id: true, fullName: true, phone: true, email: true },
             },
-
-            items: {
-              orderBy: {
-                createdAt: 'asc',
-              },
-            },
-
+            items: { orderBy: { createdAt: 'asc' } },
             business: {
               select: {
                 id: true,
@@ -294,7 +461,6 @@ export class ReceiptsService {
                 taxRate: true,
               },
             },
-
             branch: {
               select: {
                 id: true,
@@ -308,43 +474,34 @@ export class ReceiptsService {
                 isMainBranch: true,
               },
             },
-
             createdByUser: {
-              select: {
-                id: true,
-                firstName: true,
-                lastName: true,
-              },
+              select: { id: true, firstName: true, lastName: true },
             },
           },
         });
 
-        for (const item of receipt.items) {
-          if (!item.productId) {
-            continue;
-          }
-
-          await this.inventoryService.deductStockForReceiptItem(transaction, {
-            businessId: business.id,
-            branchId: branch.id,
-            productId: item.productId,
-            receiptItemId: item.id,
-            userId,
-            quantity: new Decimal(item.quantity.toString()),
-          });
+        if (
+          existingReceipt &&
+          existingReceipt.createdByUserId === userId &&
+          existingReceipt.clientRequestHash === this.generateClientRequestHash(dto)
+        ) {
+          return {
+            message: 'Receipt already created.',
+            receipt: existingReceipt,
+          };
         }
 
-        return {
-          message: 'Receipt created successfully.',
-          receipt,
-        };
-      },
-      {
-        maxWait: 10_000,
-        timeout: 20_000,
-      },
-    );
+        if (existingReceipt) {
+          throw new ConflictException(
+            'This request ID has already been used with a different receipt request.',
+          );
+        }
+      }
+
+      throw error;
+    }
   }
+
   async findAll(userId: string, query: QueryReceiptsDto) {
     const access = await this.getReceiptAccessContext(userId);
 
@@ -1245,5 +1402,27 @@ export class ReceiptsService {
         timeout: 20_000,
       },
     );
+  }
+
+  private generateClientRequestHash(dto: CreateReceiptDto): string {
+    const normalizedPayload = {
+      businessId: dto.businessId,
+      branchId: dto.branchId,
+      customerName: dto.customerName?.trim() || null,
+      customerPhone: dto.customerPhone?.trim() || null,
+      customerEmail: dto.customerEmail?.trim().toLowerCase() || null,
+      paymentMethod: dto.paymentMethod,
+      notes: dto.notes?.trim() || null,
+      items: dto.items.map((item) => ({
+        productId: item.productId || null,
+        description: item.description.trim(),
+        quantity: new Decimal(item.quantity).toFixed(4),
+        unitPrice: new Decimal(item.unitPrice).toFixed(4),
+        discountAmount: new Decimal(item.discountAmount ?? 0).toFixed(4),
+        taxRate: new Decimal(item.taxRate ?? 0).toFixed(4),
+      })),
+    };
+
+    return createHash('sha256').update(JSON.stringify(normalizedPayload)).digest('hex');
   }
 }

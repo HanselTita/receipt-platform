@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+﻿import { Module } from '@nestjs/common';
 
 import { AuthModule } from '../auth/auth.module';
 import { PaymentsModule } from '../payments/payments.module';
@@ -12,6 +12,7 @@ import { SubscriptionsService } from './subscriptions.service';
 import { SubscriptionReconciliationScheduler } from './subscription-reconciliation.scheduler';
 import { SubscriptionAuditService } from './subscription-audit.service';
 import { GooglePlayBillingService } from './google-play-billing/google-play-billing.service';
+import { GooglePlayTokenEncryptionService } from './google-play-billing/google-play-token-encryption.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, PaymentsModule],
@@ -24,6 +25,7 @@ import { GooglePlayBillingService } from './google-play-billing/google-play-bill
     SubscriptionReconciliationScheduler,
     SubscriptionAuditService,
     GooglePlayBillingService,
+    GooglePlayTokenEncryptionService,
   ],
 
   exports: [SubscriptionsService],

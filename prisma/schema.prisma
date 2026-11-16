@@ -31,6 +31,8 @@ model Business {
   subscription            Subscription?
   subscriptionPayments    SubscriptionPayment[]
   subscriptionAuditEvents SubscriptionAuditEvent[]
+  googlePlaySubscriptions GooglePlaySubscription[]
+  googlePlayNotifications GooglePlayNotification[]
 }
 
 model Branch {
@@ -183,11 +185,11 @@ enum PaymentMethod {
 }
 
 model Receipt {
-  id               String @id @default(uuid())
-  clientRequestId String?
+  id                String  @id @default(uuid())
+  clientRequestId   String?
   clientRequestHash String?
-  receiptNumber    String
-  verificationCode String @unique
+  receiptNumber     String
+  verificationCode  String  @unique
 
   customerName  String?
   customerPhone String?
@@ -248,7 +250,6 @@ model Receipt {
   @@index([originalReceiptId])
   @@index([issuedAt])
   @@index([customerId])
-  
 }
 
 model ReceiptItem {
@@ -353,8 +354,9 @@ model Subscription {
   businessId String   @unique
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
-  payments    SubscriptionPayment[]
-  auditEvents SubscriptionAuditEvent[]
+  payments                SubscriptionPayment[]
+  auditEvents             SubscriptionAuditEvent[]
+  googlePlaySubscriptions GooglePlaySubscription[]
 }
 
 model SubscriptionPayment {
@@ -431,6 +433,67 @@ model SubscriptionAuditEvent {
   @@index([actorUserId])
   @@index([eventType])
   @@index([createdAt])
+}
+
+model GooglePlaySubscription {
+  id String @id @default(uuid())
+
+  purchaseTokenEncrypted  String  @db.Text
+  purchaseTokenHash       String  @unique
+  linkedPurchaseTokenHash String?
+
+  productId            String
+  basePlanId           String
+  latestOrderId        String?
+  subscriptionState    String
+  autoRenewEnabled     Boolean   @default(false)
+  startTime            DateTime?
+  expiresAt            DateTime?
+  acknowledgementState String?
+  lastVerifiedAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  notifications GooglePlayNotification[]
+
+  @@index([businessId])
+  @@index([subscriptionId])
+  @@index([linkedPurchaseTokenHash])
+  @@index([subscriptionState])
+  @@index([expiresAt])
+}
+
+model GooglePlayNotification {
+  id String @id @default(uuid())
+
+  messageId         String    @unique
+  notificationType  Int?
+  eventTime         DateTime?
+  purchaseTokenHash String?
+  productId         String?
+
+  processingStatus String    @default("RECEIVED")
+  processedAt      DateTime?
+  errorMessage     String?   @db.Text
+  receivedAt       DateTime  @default(now())
+
+  businessId String?
+  business   Business? @relation(fields: [businessId], references: [id], onDelete: SetNull)
+
+  googlePlaySubscriptionId String?
+  googlePlaySubscription   GooglePlaySubscription? @relation(fields: [googlePlaySubscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([purchaseTokenHash])
+  @@index([businessId])
+  @@index([processingStatus])
+  @@index([receivedAt])
 }
 
 enum StockMovementType {

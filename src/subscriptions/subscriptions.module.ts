@@ -13,6 +13,7 @@ import { SubscriptionReconciliationScheduler } from './subscription-reconciliati
 import { SubscriptionAuditService } from './subscription-audit.service';
 import { GooglePlayBillingService } from './google-play-billing/google-play-billing.service';
 import { GooglePlayTokenEncryptionService } from './google-play-billing/google-play-token-encryption.service';
+import { CurrencyExchangeService } from './currency-exchange.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, PaymentsModule],
@@ -26,8 +27,10 @@ import { GooglePlayTokenEncryptionService } from './google-play-billing/google-p
     SubscriptionAuditService,
     GooglePlayBillingService,
     GooglePlayTokenEncryptionService,
+    CurrencyExchangeService,
   ],
 
   exports: [SubscriptionsService],
 })
 export class SubscriptionsModule {}
+

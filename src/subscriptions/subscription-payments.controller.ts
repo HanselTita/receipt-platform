@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Header,
   UseGuards,
 } from '@nestjs/common';
 
@@ -52,14 +53,30 @@ export class SubscriptionPaymentsController {
    */
 
   @Get('payunit/success')
-  @HttpCode(HttpStatus.OK)
+  @Header('Content-Type', 'text/html; charset=utf-8')
   paymentSuccess() {
-    return {
-      status: 'success',
-      message: 'Payment completed. You can return to SwiftReceipt.',
-    };
-  }
+    return `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <title>Returning to SwiftBiz</title>
+        </head>
+        <body>
+          <h2>Payment completed</h2>
+          <p>Returning you to SwiftBiz...</p>
 
+          <a href="mobile://subscriptions">
+            Return to SwiftBiz
+          </a>
+
+          <script>
+            window.location.href = 'mobile://subscriptions';
+          </script>
+        </body>
+      </html>
+    `;
+  }
   /*
    * ============================================================
    * PAYUNIT CANCEL REDIRECT

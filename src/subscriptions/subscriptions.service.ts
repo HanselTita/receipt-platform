@@ -1,4 +1,4 @@
-import {
+﻿import {
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -14,6 +14,7 @@ import { PaymentProviderRegistry } from '../payments/payment-provider.registry';
 import { PrismaService } from '../prisma/prisma.service';
 
 import { SubscriptionAuditService } from './subscription-audit.service';
+import { CurrencyExchangeService } from './currency-exchange.service';
 import { SUBSCRIPTION_PLAN_METADATA } from './subscription-plan-catalog';
 import { SUBSCRIPTION_PLAN_LIMITS } from './subscription-plans';
 import {
@@ -30,6 +31,8 @@ export class SubscriptionsService {
     private readonly paymentProviderRegistry: PaymentProviderRegistry,
 
     private readonly subscriptionAuditService: SubscriptionAuditService,
+
+    private readonly currencyExchangeService: CurrencyExchangeService,
   ) {}
 
   /*
@@ -346,25 +349,21 @@ export class SubscriptionsService {
         userId,
         status: 'ACTIVE',
       },
-
       orderBy: {
         createdAt: 'asc',
       },
-
       select: {
         business: {
           select: {
+            defaultCurrency: true,
             branches: {
               where: {
                 isMainBranch: true,
               },
-
               orderBy: {
                 createdAt: 'asc',
               },
-
               take: 1,
-
               select: {
                 country: true,
               },
@@ -375,44 +374,79 @@ export class SubscriptionsService {
     });
 
     const mainBranch = membership?.business.branches[0];
-
     const market = this.resolvePricingMarket(mainBranch?.country);
+    const baseCurrency = SUBSCRIPTION_PRICING[market].FREE.currency;
+
+    let displayCurrency = (
+      membership?.business.defaultCurrency || baseCurrency
+    ).trim().toUpperCase();
+
+    let exchangeRateDate: string | null = null;
+
+    if (displayCurrency !== baseCurrency) {
+      try {
+        const rate = await this.currencyExchangeService.convert(
+          1,
+          baseCurrency,
+          displayCurrency,
+        );
+        exchangeRateDate = rate.date;
+      } catch {
+        displayCurrency = baseCurrency;
+      }
+    }
 
     const planCodes = ['FREE', 'STARTER', 'BUSINESS', 'PRO'] as const;
 
-    return {
-      market,
-
-      plans: planCodes.map((code) => {
+    const plans = await Promise.all(
+      planCodes.map(async (code) => {
         const metadata = SUBSCRIPTION_PLAN_METADATA[code];
-
         const pricing = SUBSCRIPTION_PRICING[market][code];
-
         const limits = SUBSCRIPTION_PLAN_LIMITS[code];
+
+        let monthly = pricing.monthly;
+        let annual = pricing.annual;
+
+        if (displayCurrency !== pricing.currency) {
+          const [monthlyConversion, annualConversion] = await Promise.all([
+            this.currencyExchangeService.convert(
+              pricing.monthly,
+              pricing.currency,
+              displayCurrency,
+            ),
+            this.currencyExchangeService.convert(
+              pricing.annual,
+              pricing.currency,
+              displayCurrency,
+            ),
+          ]);
+
+          monthly = monthlyConversion.amount;
+          annual = annualConversion.amount;
+        }
 
         return {
           code,
-
           name: metadata.name,
-
           description: metadata.description,
-
           recommended: metadata.recommended,
-
           pricing: {
-            currency: pricing.currency,
-
-            monthly: pricing.monthly,
-
-            annual: pricing.annual,
+            currency: displayCurrency,
+            monthly,
+            annual,
           },
-
           limits,
         };
       }),
+    );
+
+    return {
+      market,
+      displayCurrency,
+      exchangeRateDate,
+      plans,
     };
   }
-
   /*
    * ============================================================
    * CREATE CHECKOUT
@@ -516,7 +550,7 @@ export class SubscriptionsService {
      *
      * Example:
      *
-     * STARTER monthly → STARTER monthly renewal
+     * STARTER monthly â†’ STARTER monthly renewal
      *
      * FREE is already rejected above because it does not use
      * paid checkout.
@@ -2402,7 +2436,7 @@ export class SubscriptionsService {
        * ============================================================
        *
        * Only one concurrent worker may transition this payment from
-       * unresolved → SUCCESSFUL.
+       * unresolved â†’ SUCCESSFUL.
        *
        * Manual verification, webhook processing and the scheduler
        * may all reach this point at approximately the same time.
@@ -2739,3 +2773,5 @@ export class SubscriptionsService {
     return `SWR${timestampPart}${randomPart}`;
   }
 }
+
+

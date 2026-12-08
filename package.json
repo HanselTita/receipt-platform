@@ -36,6 +36,7 @@
     "class-validator": "^0.15.1",
     "decimal.js": "^10.6.0",
     "googleapis": "^189.0.0",
+    "helmet": "^8.3.0",
     "pdfkit": "^0.19.1",
     "pg": "^8.22.0",
     "qrcode": "^1.5.4",
@@ -88,5 +89,8 @@
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node"
+  },
+  "overrides": {
+    "effect": "3.22.1"
   }
 }

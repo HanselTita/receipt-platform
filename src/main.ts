@@ -19,7 +19,8 @@ async function bootstrap() {
     }),
   );
 
-  await app.listen(3000, '0.0.0.0');
+  const port = process.env.PORT || 3000;
+  await app.listen(Number(port), '0.0.0.0');
 }
 
 void bootstrap();

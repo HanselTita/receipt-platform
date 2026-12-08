@@ -50,6 +50,7 @@ import { InventoryModule } from './inventory/inventory.module';
     BusinessContextModule,
     BranchesModule,
     TeamModule,
+    SubscriptionsModule,
     InventoryModule,
   ],
 })
